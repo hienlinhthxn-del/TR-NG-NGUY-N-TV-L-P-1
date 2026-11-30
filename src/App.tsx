@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   Clock,
   Trophy,
@@ -19,6 +19,11 @@ import {
   LogOut,
   LogIn,
   UserPlus,
+  RefreshCw,
+  Cloud,
+  CloudOff,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   EXAM_INFO,
@@ -48,6 +53,14 @@ import {
   loadActiveSession,
   saveActiveSession,
 } from './components/AccountCenter';
+import {
+  getSheetWebhookUrl,
+  setSheetWebhookUrl,
+  fetchCloudAttempts,
+  saveAttemptToCloud,
+  mergeExamAttempts,
+  GOOGLE_APPS_SCRIPT_CODE,
+} from './utils/cloudLeaderboard';
 
 type ActiveSection =
   | 'lobby'
@@ -226,6 +239,56 @@ export default function App() {
     return [];
   });
 
+  // Google Sheets Cloud Leaderboard Sync State
+  const [sheetUrl, setSheetUrl] = useState<string>(() => getSheetWebhookUrl());
+  const [sheetUrlInput, setSheetUrlInput] = useState<string>(() =>
+    getSheetWebhookUrl()
+  );
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [cloudSyncNotice, setCloudSyncNotice] = useState<string | null>(null);
+  const [showSheetSetup, setShowSheetSetup] = useState<boolean>(false);
+  const [copiedScript, setCopiedScript] = useState<boolean>(false);
+
+  const syncCloudLeaderboard = useCallback(
+    async (overrideUrl?: string) => {
+      const targetUrl = (overrideUrl ?? sheetUrl).trim();
+      if (!targetUrl) return;
+      setIsSyncingCloud(true);
+      setCloudSyncNotice(null);
+      try {
+        const cloudAttempts = await fetchCloudAttempts(targetUrl);
+        setHistory((prev) => {
+          const merged = mergeExamAttempts(cloudAttempts, prev);
+          try {
+            localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+        setCloudSyncNotice(
+          `Đã đồng bộ ${cloudAttempts.length} lượt thi từ Google Sheets.`
+        );
+      } catch (err: any) {
+        setCloudSyncNotice(
+          err?.message ||
+            'Không thể kết nối Google Sheets. Hãy kiểm tra lại link Web App.'
+        );
+      } finally {
+        setIsSyncingCloud(false);
+      }
+    },
+    [sheetUrl]
+  );
+
+  // Auto-sync cloud leaderboard on initial load and when viewing Bảng vàng or Teacher page
+  useEffect(() => {
+    if (!sheetUrl) return;
+    if (activeSection === 'history' || activeSection === 'account') {
+      syncCloudLeaderboard();
+    }
+  }, [sheetUrl, activeSection, syncCloudLeaderboard]);
+
   // Callback invoked automatically when student submits or timer expires
   const handleRoundCompleted = useCallback(
     (evaluatedResult: ExamResultSummary) => {
@@ -250,7 +313,7 @@ export default function App() {
       };
 
       setHistory((prev) => {
-        const updated = [newAttempt, ...prev].slice(0, 200);
+        const updated = [newAttempt, ...prev].slice(0, 500);
         try {
           localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(updated));
         } catch {
@@ -258,6 +321,13 @@ export default function App() {
         }
         return updated;
       });
+
+      // Push result to Google Sheets so Teacher & entire class see it on Bảng vàng
+      if (sheetUrl) {
+        saveAttemptToCloud(newAttempt, sheetUrl).catch(() => {
+          // Non-fatal: attempt is still safely saved locally
+        });
+      }
     },
     [
       currentUser?.id,
@@ -267,6 +337,7 @@ export default function App() {
       student.studentCode,
       examMode,
       activeDeck.title,
+      sheetUrl,
     ]
   );
 
@@ -1449,14 +1520,52 @@ export default function App() {
             <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-100">
                 <div>
-                  <h1 className="text-2xl font-display font-extrabold text-slate-900">
-                    Bảng vàng Thành tích Luyện thi
-                  </h1>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h1 className="text-2xl font-display font-extrabold text-slate-900">
+                      Bảng vàng Thành tích Luyện thi
+                    </h1>
+                    {sheetUrl ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                        <Cloud className="w-3.5 h-3.5" />
+                        Đã kết nối Google Sheets
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                        <CloudOff className="w-3.5 h-3.5" />
+                        Chưa kết nối Google Sheets (chỉ lưu máy này)
+                      </span>
+                    )}
+                  </div>
                   <p className="text-sm text-slate-600 mt-1">
                     Lịch sử các lần nộp bài, Số báo danh, danh hiệu và điểm số của học sinh.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {sheetUrl && (
+                    <button
+                      type="button"
+                      disabled={isSyncingCloud}
+                      onClick={() => syncCloudLeaderboard()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-teal-700 ${
+                          isSyncingCloud ? 'animate-spin' : ''
+                        }`}
+                      />
+                      Làm mới điểm
+                    </button>
+                  )}
+                  {currentUser?.role === 'teacher' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSheetSetup((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-600 bg-teal-50 hover:bg-teal-100 text-teal-900 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      Cài đặt Google Sheets
+                    </button>
+                  )}
                   {currentUser && (
                     <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg mr-2">
                       <button
@@ -1492,6 +1601,89 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {cloudSyncNotice && (
+                <div className="mb-4 px-4 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs font-semibold">
+                  {cloudSyncNotice}
+                </div>
+              )}
+
+              {/* Teacher-only Google Sheets Cloud Sync Configuration Panel */}
+              {currentUser?.role === 'teacher' && showSheetSetup && (
+                <div className="mb-6 p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Kết nối Google Sheets để đồng bộ Bảng vàng toàn lớp
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Dán link Web App từ Google Apps Script (dạng{' '}
+                        <code className="bg-white px-1 rounded border border-slate-200">
+                          https://script.google.com/macros/s/.../exec
+                        </code>
+                        ) để kiểm tra ngay. Để mọi máy học sinh tự đồng bộ, hãy gửi link này để gắn vào biến môi trường{' '}
+                        <code className="bg-white px-1 rounded border border-slate-200">
+                          VITE_LEADERBOARD_SHEET_URL
+                        </code>{' '}
+                        trên Vercel.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          navigator.clipboard
+                            ?.writeText(GOOGLE_APPS_SCRIPT_CODE)
+                            ?.catch(() => {});
+                        } catch {
+                          // ignore
+                        }
+                        setCopiedScript(true);
+                        setTimeout(() => setCopiedScript(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {copiedScript ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          Đã sao chép mã Apps Script
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Sao chép mã Apps Script
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="url"
+                      value={sheetUrlInput}
+                      onChange={(e) => setSheetUrlInput(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                      className="flex-1 min-w-[260px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono focus:outline-none focus:border-teal-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cleaned = sheetUrlInput.trim();
+                        setSheetWebhookUrl(cleaned);
+                        setSheetUrl(cleaned);
+                        if (cleaned) {
+                          syncCloudLeaderboard(cleaned);
+                        } else {
+                          setCloudSyncNotice('Đã ngắt kết nối Google Sheets cục bộ.');
+                        }
+                      }}
+                      className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Lưu &amp; Đồng bộ ngay
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
