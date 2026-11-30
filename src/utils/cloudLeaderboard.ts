@@ -20,7 +20,8 @@ export const SHEET_URL_STORAGE_KEY = 'tntv_google_sheet_webapp_url_v1';
 // Cô giáo có thể dán link Google Apps Script Web App trực tiếp vào biến môi trường Vercel
 // VITE_LEADERBOARD_SHEET_URL (hoặc dán vào hằng số bên dưới) để mọi máy học sinh tự động đồng bộ.
 export const DEFAULT_SHEET_WEBHOOK_URL: string =
-  (import.meta as any).env?.VITE_LEADERBOARD_SHEET_URL || '';
+  (import.meta as any).env?.VITE_LEADERBOARD_SHEET_URL ||
+  'https://script.google.com/macros/s/AKfycby664QOXPjh_ldvv--ISrNfUob6CklaskruYfLiEgpApJtJOKXCikqSCxj_5897R6Ad4Q/exec';
 
 export function getSheetWebhookUrl(): string {
   try {
